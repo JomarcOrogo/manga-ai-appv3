@@ -2,8 +2,16 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  await Supabase.initialize(
+    url: 'https://ygbocpjpozcshtkrppxv.supabase.co',
+    anonKey: 'sb_publishable_JjpRkqSlBahrhuClbZ1-gg_HzYdRnVx',
+  );
+
   runApp(const MangaAiApp());
 }
 
@@ -23,7 +31,9 @@ class MangaAiApp extends StatelessWidget {
           secondary: Colors.purpleAccent,
         ),
       ),
-      home: const ChatPage(),
+      home: Supabase.instance.client.auth.currentUser == null
+          ? const AuthPage()
+          : const ChatPage(),
     );
   }
 }
@@ -40,6 +50,170 @@ class ChatMessage {
   });
 }
 
+class AuthPage extends StatefulWidget {
+  const AuthPage({super.key});
+
+  @override
+  State<AuthPage> createState() => _AuthPageState();
+}
+
+class _AuthPageState extends State<AuthPage> {
+  final emailController = TextEditingController();
+  final passwordController = TextEditingController();
+  final nameController = TextEditingController();
+
+  bool isLoading = false;
+  bool isLoginMode = true;
+  String message = '';
+
+  Future<void> handleAuth() async {
+    final email = emailController.text.trim();
+    final password = passwordController.text.trim();
+
+    if (email.isEmpty || password.isEmpty) {
+      setState(() => message = 'Email and password are required.');
+      return;
+    }
+
+    setState(() {
+      isLoading = true;
+      message = '';
+    });
+
+    try {
+      if (isLoginMode) {
+        await Supabase.instance.client.auth.signInWithPassword(
+          email: email,
+          password: password,
+        );
+      } else {
+        await Supabase.instance.client.auth.signUp(
+          email: email,
+          password: password,
+          data: {'full_name': nameController.text.trim()},
+        );
+      }
+
+      if (!mounted) return;
+
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => const ChatPage()),
+      );
+    } catch (e) {
+      setState(() {
+        message = e.toString();
+      });
+    } finally {
+      setState(() {
+        isLoading = false;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    emailController.dispose();
+    passwordController.dispose();
+    nameController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0F0F14),
+      body: Center(
+        child: Container(
+          width: 420,
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1B1B24),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                isLoginMode ? 'Login' : 'Register',
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              if (!isLoginMode) ...[
+                TextField(
+                  controller: nameController,
+                  decoration: const InputDecoration(
+                    labelText: 'Full Name',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+
+              TextField(
+                controller: emailController,
+                decoration: const InputDecoration(
+                  labelText: 'Email',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              TextField(
+                controller: passwordController,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Password',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton(
+                  onPressed: isLoading ? null : handleAuth,
+                  child: Text(
+                    isLoading
+                        ? 'Please wait...'
+                        : isLoginMode
+                        ? 'Login'
+                        : 'Register',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    isLoginMode = !isLoginMode;
+                    message = '';
+                  });
+                },
+                child: Text(
+                  isLoginMode
+                      ? 'No account? Register'
+                      : 'Already have an account? Login',
+                ),
+              ),
+              if (message.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  message,
+                  style: const TextStyle(color: Colors.redAccent),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key});
 
@@ -54,10 +228,12 @@ class _ChatPageState extends State<ChatPage> {
 
   bool isLoading = false;
   final String apiUrl = 'http://127.0.0.1:8000/chat';
+  final String historyUrl = 'http://127.0.0.1:8000/history';
 
   Future<void> sendMessage() async {
     final prompt = promptController.text.trim();
     if (prompt.isEmpty) return;
+    final userId = Supabase.instance.client.auth.currentUser?.id;
 
     setState(() {
       messages.add(ChatMessage(text: prompt, isUser: true));
@@ -71,7 +247,7 @@ class _ChatPageState extends State<ChatPage> {
       final response = await http.post(
         Uri.parse(apiUrl),
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'prompt': prompt}),
+        body: jsonEncode({'prompt': prompt, 'user_id': userId}),
       );
 
       if (response.statusCode == 200) {
@@ -111,6 +287,77 @@ class _ChatPageState extends State<ChatPage> {
         isLoading = false;
       });
       scrollToBottom();
+    }
+  }
+
+  Future<void> showSearchHistory() async {
+    try {
+      final userId = Supabase.instance.client.auth.currentUser?.id;
+
+      if (userId == null) {
+        throw Exception('No logged-in user found.');
+      }
+
+      final response = await http.get(Uri.parse('$historyUrl?user_id=$userId'));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final history = data['history'] ?? [];
+
+        if (!mounted) return;
+
+        showDialog(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Search History'),
+            content: SizedBox(
+              width: 500,
+              height: 400,
+              child: history.isEmpty
+                  ? const Center(child: Text('No search history yet.'))
+                  : ListView.builder(
+                      itemCount: history.length,
+                      itemBuilder: (context, index) {
+                        final item = history[index];
+
+                        return ListTile(
+                          title: Text(item['prompt'] ?? 'No prompt'),
+                          subtitle: Text(item['created_at'] ?? ''),
+                          onTap: () {
+                            Navigator.pop(context);
+                            promptController.text = item['prompt'] ?? '';
+                          },
+                        );
+                      },
+                    ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close'),
+              ),
+            ],
+          ),
+        );
+      } else {
+        throw Exception('Failed to load history: ${response.statusCode}');
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      showDialog(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('History Error'),
+          content: Text('Failed to load history.\n$e'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
     }
   }
 
@@ -209,11 +456,15 @@ class _ChatPageState extends State<ChatPage> {
     final title = item['title'] ?? 'No title';
     final type = item['type'] ?? 'Unknown';
     final score = item['score']?.toString() ?? 'N/A';
+    final rank = item['rank']?.toString() ?? 'N/A';
+    final popularity = item['popularity']?.toString() ?? 'N/A';
+    final members = item['members']?.toString() ?? 'N/A';
     final status = item['status'] ?? 'Unknown';
     final chapters = item['chapters']?.toString() ?? 'Unknown';
     final genres = item['genres'] ?? [];
     final why = item['why_it_matches'] ?? 'No explanation available.';
     final detailsUrl = item['jikan_url'];
+    final trend = item['trend_history'];
 
     return Container(
       margin: const EdgeInsets.only(top: 8, bottom: 10),
@@ -270,11 +521,42 @@ class _ChatPageState extends State<ChatPage> {
                     const SizedBox(height: 4),
                     Text('Score: $score'),
                     const SizedBox(height: 4),
+                    Text('Current Rank: #$rank'),
+                    const SizedBox(height: 4),
+                    Text('Current Popularity: #$popularity'),
+                    const SizedBox(height: 4),
+                    Text('Members: $members'),
                     Text('Status: $status'),
                     const SizedBox(height: 4),
                     Text('Chapters: $chapters'),
                     const SizedBox(height: 10),
                     buildGenreChips(genres),
+                    if (trend != null && trend['available'] == true) ...[
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Historical Trend',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Last Week Rank: #${trend['last_week']?['rank'] ?? 'N/A'}',
+                      ),
+                      Text(
+                        'Last Month Rank: #${trend['last_month']?['rank'] ?? 'N/A'}',
+                      ),
+                      Text(
+                        'Last Week Popularity: #${trend['last_week']?['popularity'] ?? 'N/A'}',
+                      ),
+                      Text(
+                        'Last Month Popularity: #${trend['last_month']?['popularity'] ?? 'N/A'}',
+                      ),
+                    ] else ...[
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Historical trend: Not available yet',
+                        style: TextStyle(color: Colors.white60),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     Text(why, style: const TextStyle(height: 1.45)),
                     const SizedBox(height: 14),
@@ -317,6 +599,27 @@ class _ChatPageState extends State<ChatPage> {
       appBar: AppBar(
         title: const Text('AI Manga Discovery Chatbot'),
         centerTitle: true,
+        actions: [
+          IconButton(
+            tooltip: 'Search History',
+            icon: const Icon(Icons.history),
+            onPressed: showSearchHistory,
+          ),
+          IconButton(
+            tooltip: 'Logout',
+            icon: const Icon(Icons.logout),
+            onPressed: () async {
+              await Supabase.instance.client.auth.signOut();
+
+              if (!mounted) return;
+
+              Navigator.pushReplacement(
+                context,
+                MaterialPageRoute(builder: (_) => const AuthPage()),
+              );
+            },
+          ),
+        ],
       ),
       body: Column(
         children: [
